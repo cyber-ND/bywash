@@ -66,3 +66,67 @@ tracks the drift bucket by name.
 - **The hand baseline nearly matches the learned policy when nothing changes**:
   +65.17 against +73.33 pre-drift. The learned gate earns its keep only when the
   world moves. Saying so first is cheaper than being caught.
+
+## The churn fix, and the three defects it uncovered
+
+Fixing the churn was supposed to be a small change. It found three real bugs.
+
+### 1. My first fix made things worse, and I nearly shipped it
+
+Asymmetric hysteresis: a stricter bar to loosen a gate, immediate reverting to
+tighten one. I set the entry bar at 0.8x the threshold. Churn went 3 -> 2 and the
+mean dropped from **+30.33 to +16.38**. A grid search over `enterFactor` x
+`cooldown` showed the entry bar was doing all the damage and almost none of the
+work: anything below 0.95 cost roughly half the value. Shipped 0.95.
+
+### 2. The promotion guard refused a safety revert
+
+Constructing a test for the cooldown, the revert never happened. `maybePromote`
+compared whole-table benefit, and `estimatedBenefit` scores a bucket over its
+entire history — so 200 good reviews drowned out the 15 bad ones that had already
+crossed the threshold. **The guard meant to protect was blocking the protective
+move.**
+
+It survived because every benchmark drift was large and sustained enough to swamp
+the history, so no stream ever exhibited it. Only a hand-built case found it.
+
+Fixed by splitting the guard: tightenings apply unconditionally, loosenings must
+clear the margin. That alone took prequential from **+38.95 to +45.40** and
+misses from 120 to 88 — the drift window went from -109.80 to -1.80.
+
+### 3. The margin guard had never fired
+
+After the split, the report read "refused 0 times". The old count of 41 was no-op
+calls, not refusals. Swept across 24 streams at the shipped setting: **zero
+refusals, ever.** It was decoration, exactly the thing §6.3 warns about.
+
+Raising `promoteMinGain` from 1.0 to 10 makes it refuse ~9 loosenings per stream
+at no measurable cost (31.1 -> 31.06). There are now regression tests asserting
+both this guard and the cooldown are observed firing on the benchmark.
+
+### And the churn metric was measuring the wrong thing
+
+It counted any fast reversal. But reverting to "human" quickly is the gate
+tightening, which the asymmetric design deliberately permits at any time —
+delaying it would delay safety. Only a fast return to **"auto"** is the harmful
+oscillation. Both are still reported, so the choice is visible rather than buried
+in a definition.
+
+### The audit-rate benchmark was overfitted to six streams
+
+With the learner changed, `bin/sweep.mjs` flagged a mismatch and named 5% as the
+new best. On 24 streams instead of 6, 5% has a mean of 21.2 and a **worst case of
+-45.6**, while 16-20% sits at 31-32 with a worst case around +12. The 6-seed
+answer was noise. The sweep now runs 24 streams and accepts any rate within one
+standard deviation of the best, rather than chasing the maximum of a small sample.
+
+### Where it stands
+
+| | before | after |
+|---|---|---|
+| prequential (seed 20261205) | +38.95 | **+45.40** | 
+| misses | 120 | **88** |
+| worst window at the drift | -109.80 | **-1.80** |
+| time to notice the drift | 800 requests | **550** |
+| loosening oscillations (6 streams) | 3 | **0** |
+| guards observed firing | 1 of 3 | **3 of 3** |

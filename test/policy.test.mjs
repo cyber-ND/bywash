@@ -35,15 +35,23 @@ test("a bucket above the cost threshold stays with a human however much evidence
   assert.equal(p.candidateTable().get("risky"), "human");
 });
 
-test("the guard refuses a successor that is not clearly better", () => {
+test("the guard refuses a LOOSENING that is not clearly better", () => {
   const p = new Policy();
   for (let i = 0; i < 100; i++) p.observe("b", false);
   const first = p.maybePromote(100);
   assert.ok(first, "a genuinely better policy is promoted");
-  const before = p.rejectedPromotions;
-  const second = p.maybePromote(101); // nothing changed since
-  assert.equal(second, null, "an identical successor is refused");
-  assert.equal(p.rejectedPromotions, before + 1);
+  const second = p.maybePromote(101); // nothing has changed since
+  assert.equal(second, null, "an identical successor changes nothing");
+
+  // a loosening that does not pay for itself is counted as refused.
+  // The absolute floor is what makes this bite from a cold start: a relative
+  // margin alone is 5% of zero, which anything clears.
+  const q = new Policy({ promoteMinGain: 10_000 });
+  for (let i = 0; i < 100; i++) q.observe("c", false);
+  const before = q.rejectedPromotions;
+  assert.equal(q.maybePromote(1), null, "an impossible margin blocks the loosening");
+  assert.equal(q.rejectedPromotions, before + 1);
+  assert.equal(q.table.get("c") ?? "human", "human");
 });
 
 test("promotion records a usable before/after diff", () => {

@@ -20,7 +20,20 @@ export const DEFAULTS = {
   k: DEFAULT_K,
   minEvidence: 40,     // never auto-advance a class on thinner evidence than this
   z: 1.96,             // 95% pessimism
-  promoteMarginPct: 5, // a successor must beat the incumbent by this much
+  promoteMarginPct: 5, // a successor must beat the incumbent by this much (relative)
+  promoteMinGain: 10, // ...and by at least this many net minutes per 100 (absolute).
+                       // A relative margin alone is meaningless from a cold start,
+                       // where the incumbent scores 0 and 5% of 0 is 0.
+                       // At 1.0 this guard NEVER fired across 24 streams — it was
+                       // decoration. At 10 it refuses ~9 loosenings per stream for
+                       // no measurable loss of value: a policy change an admin has
+                       // to read is not worth under 10 minutes per 100 requests.
+
+  // Hysteresis, deliberately ASYMMETRIC. Loosening a gate is the dangerous
+  // direction, so it needs more confidence than holding it loose. Tightening is
+  // the safe direction and fires immediately — safety is never delayed.
+  enterFactor: 0.95,         // to go human -> auto, beat threshold x 0.95
+  cooldownObservations: 150, // after a revert, a bucket must earn its way back
 };
 
 export class Policy {
@@ -31,6 +44,8 @@ export class Policy {
     this.version = 1;
     this.history = [];              // every promotion, with its diff
     this.rejectedPromotions = 0;    // times the guard said no
+    this.revertedAtN = new Map();   // bucket -> observations it had when reverted
+    this.cooldownBlocks = 0;        // times the cooldown held a bucket back
   }
 
   _c(bucket) {
@@ -50,14 +65,35 @@ export class Policy {
     return this.table.get(bucket) ?? "human";
   }
 
-  /** Derive what the policy WOULD be from the evidence so far. */
+  /**
+   * Derive what the policy WOULD be from the evidence so far.
+   *
+   * Two thresholds, not one. A bucket already on "auto" stays there until the
+   * evidence crosses the full threshold; a bucket on "human" must clear a
+   * stricter bar to be loosened. That gap is what stops a class sitting near the
+   * line from flipping back and forth.
+   */
   candidateTable() {
     const t = new Map();
-    const thr = autoAdvanceThreshold(this.opts.k);
+    const exitThr = autoAdvanceThreshold(this.opts.k);          // auto -> human
+    const enterThr = exitThr * this.opts.enterFactor;           // human -> auto
     for (const [bucket, c] of this.counts) {
+      const current = this.table.get(bucket) ?? "human";
+      const u = wilsonUpper(c.s, c.n, this.opts.z);
+
+      if (current === "auto") {
+        // Tightening is immediate. Never make safety wait.
+        t.set(bucket, u >= exitThr ? "human" : "auto");
+        continue;
+      }
+
       const enoughEvidence = c.n >= this.opts.minEvidence;
-      const safe = wilsonUpper(c.s, c.n, this.opts.z) < thr;
-      t.set(bucket, enoughEvidence && safe ? "auto" : "human");
+      const clearlySafe = u < enterThr;
+      const revertedAt = this.revertedAtN.get(bucket);
+      const cooled = revertedAt === undefined || c.n - revertedAt >= this.opts.cooldownObservations;
+      if (enoughEvidence && clearlySafe && !cooled) this.cooldownBlocks += 1;
+
+      t.set(bucket, enoughEvidence && clearlySafe && cooled ? "auto" : "human");
     }
     return t;
   }
@@ -81,38 +117,70 @@ export class Policy {
   }
 
   /**
-   * The guard. A successor replaces the incumbent only if it is clearly better.
-   * Returns the diff if promoted, else null.
+   * The guard.
+   *
+   * It governs LOOSENING only. A tightening — auto back to human — is a safety
+   * move and is applied unconditionally.
+   *
+   * The scar: the first version ran one benefit comparison over the whole table,
+   * and refused to revert a bucket that had just gone bad, because
+   * `estimatedBenefit` scores a bucket on its entire history. 200 good reviews
+   * drowned out the 15 bad ones that had already crossed the threshold. A guard
+   * that can block the protective move is worse than no guard. It survived
+   * because the benchmark drift was large enough to swamp the history, so no
+   * stream ever showed it.
    */
   maybePromote(at) {
     const candidate = this.candidateTable();
-    const incumbentScore = this.estimatedBenefit(this.table);
-    const candidateScore = this.estimatedBenefit(candidate);
+    const applied = [];
 
-    const improvement = candidateScore - incumbentScore;
-    const required = Math.abs(incumbentScore) * (this.opts.promoteMarginPct / 100);
-    const clearlyBetter = improvement > Math.max(required, 1e-9);
-
-    if (!clearlyBetter) {
-      this.rejectedPromotions += 1;
-      return null;
+    // 1. Tightenings, always, no questions asked.
+    const safe = new Map(this.table);
+    for (const [bucket, want] of candidate) {
+      const from = this.table.get(bucket) ?? "human";
+      if (from === "auto" && want === "human") {
+        safe.set(bucket, "human");
+        applied.push({ bucket, from, to: "human" });
+        this.revertedAtN.set(bucket, this.counts.get(bucket)?.n ?? 0);
+      }
     }
 
-    const changes = [];
-    const buckets = new Set([...this.table.keys(), ...candidate.keys()]);
-    for (const b of buckets) {
-      const from = this.table.get(b) ?? "human";
-      const to = candidate.get(b) ?? "human";
-      if (from !== to) changes.push({ bucket: b, from, to });
-    }
-    if (changes.length === 0) {
-      this.rejectedPromotions += 1;
-      return null;
+    // 2. Loosenings, only if the whole table is then clearly better.
+    const loosenings = [];
+    const withLoosenings = new Map(safe);
+    for (const [bucket, want] of candidate) {
+      const from = safe.get(bucket) ?? "human";
+      if (from === "human" && want === "auto") {
+        withLoosenings.set(bucket, "auto");
+        loosenings.push({ bucket, from, to: "auto" });
+      }
     }
 
-    this.table = candidate;
+    let loosened = false;
+    if (loosenings.length > 0) {
+      const safeScore = this.estimatedBenefit(safe);
+      const looseScore = this.estimatedBenefit(withLoosenings);
+      const relative = Math.abs(safeScore) * (this.opts.promoteMarginPct / 100);
+      const required = Math.max(relative, this.opts.promoteMinGain);
+      if (looseScore - safeScore > required) {
+        loosened = true;
+        applied.push(...loosenings);
+      } else {
+        this.rejectedPromotions += 1;
+      }
+    }
+
+    if (applied.length === 0) return null;
+
+    this.table = loosened ? withLoosenings : safe;
     this.version += 1;
-    const entry = { at, version: this.version, changes, incumbentScore, candidateScore };
+    const entry = {
+      at,
+      version: this.version,
+      changes: applied,
+      tightenings: applied.filter((c) => c.to === "human").length,
+      loosenings: applied.filter((c) => c.to === "auto").length,
+    };
     this.history.push(entry);
     return entry;
   }
