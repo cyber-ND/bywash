@@ -1,0 +1,13 @@
+{
+  "name": "bywash",
+  "version": "0.1.0",
+  "description": "An approval gate that learns which requests still need a human.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "report": "node bin/report.mjs",
+    "audit": "node bin/audit.mjs"
+  },
+  "engines": { "node": ">=22" }
+}
