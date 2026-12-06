@@ -16,8 +16,21 @@ export function wilsonUpper(successes, n, z = 1.96) {
   return Math.min(1, Math.max(0, upper));
 }
 
+/**
+ * The share of auto-advanced requests sent to a person anyway.
+ *
+ * This is not a benchmark knob. A class the gate auto-advances is a class it
+ * stops seeing, so without this the gate's evidence about that class freezes
+ * at the moment it stopped looking and nothing can ever correct it.
+ * test/evaluate.test.mjs holds the proof: at 0 the drift is never noticed, on
+ * any seed, forever. The live gate shipped at 0 for its first deployment —
+ * see LEARNING.md.
+ */
+export const DEFAULT_AUDIT_RATE = 0.2; // §6.5: benchmarked across 24 seeds, see bin/sweep.mjs
+
 export const DEFAULTS = {
   k: DEFAULT_K,
+  auditRate: DEFAULT_AUDIT_RATE,
   minEvidence: 40,     // never auto-advance a class on thinner evidence than this
   z: 1.96,             // 95% pessimism
   promoteMarginPct: 5, // a successor must beat the incumbent by this much (relative)
@@ -46,6 +59,20 @@ export class Policy {
     this.rejectedPromotions = 0;    // times the guard said no
     this.revertedAtN = new Map();   // bucket -> observations it had when reverted
     this.cooldownBlocks = 0;        // times the cooldown held a bucket back
+    // Set when a policy is fabricated from the simulator rather than learned
+    // from reviewers. It is persisted and it travels: a demo that cannot be
+    // told apart from real history is a demo that lies to the next person.
+    this.seeded = null;
+    this.auditObservations = 0;     // of the observations below, how many the
+                                    // gate asked for itself rather than being
+                                    // handed. If this is 0 on a gate with auto
+                                    // classes, the loop is not turning.
+  }
+
+  totalObservations() {
+    let n = 0;
+    for (const c of this.counts.values()) n += c.n;
+    return n;
   }
 
   _c(bucket) {

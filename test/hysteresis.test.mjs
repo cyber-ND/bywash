@@ -51,7 +51,7 @@ test("the cooldown blocks a reverted bucket from bouncing straight back", () => 
 });
 
 test("the cooldown is a backstop, not the main mechanism — say so honestly", () => {
-  // It fires on 2 of the 6 benchmark streams. The Wilson bound's long memory
+  // It fires on 4 of the 6 benchmark streams. The Wilson bound's long memory
   // does most of the work; this test exists so that stops being a surprise.
   const fired = SEEDS.map((seed) => runPrequential(makeStream({ seed })).policy.cooldownBlocks > 0);
   const n = fired.filter(Boolean).length;

@@ -37,9 +37,22 @@ export function checkNoLabelLeak(stream, bucketFn) {
 }
 
 /**
- * Second guard: the decision must not improve when the label is available.
- * Compares a run against a run on label-stripped requests; the per-100 figures
- * must match exactly.
+ * Second guard: the whole run, not just the bucket function.
+ *
+ * checkNoLabelLeak above covers bucketOf only, and covers it properly — it
+ * really deletes the field, so a direct read gets undefined and changes the
+ * bucket. This one covers everything a run touches, and pays for that reach
+ * with a weaker strip: the label is made non-enumerable rather than removed,
+ * because the SCORER legitimately needs it. So:
+ *
+ *   CATCHES   anything that enumerates a request — a spread, Object.keys, a
+ *             JSON round trip, a feature extractor built from the object's
+ *             own keys. That is how a leak realistically arrives.
+ *   DOES NOT  a direct `req.needsHuman` read inside the policy. The property
+ *   CATCH     is still there, just invisible to enumeration.
+ *
+ * Writing the second line down is the point. A guard whose reach nobody has
+ * stated gets cited for the thing it does not do.
  */
 export function checkDecisionsIgnoreLabel(stream, runFn) {
   const a = runFn(stream);

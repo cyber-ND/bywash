@@ -23,6 +23,12 @@ export function serialize(policy) {
     revertedAtN: [...policy.revertedAtN.entries()],
     rejectedPromotions: policy.rejectedPromotions,
     cooldownBlocks: policy.cooldownBlocks,
+    auditObservations: policy.auditObservations,
+    // Must be stored. The first build returned "simulated: true" in the
+    // resolver's reply and wrote none of it, so the banner lived in React
+    // state and died on reload — while the Rovo tool went on reporting 5,978
+    // fabricated observations as what reviewers actually did.
+    seeded: policy.seeded,
     // The admin page shows what changed and when. Keep it bounded: an app that
     // grows one KVS value without limit eventually fails a write in production,
     // and the first symptom is the gate silently refusing to learn.
@@ -82,6 +88,12 @@ export function deserialize(raw) {
     p.revertedAtN = new Map(reverted);
     p.rejectedPromotions = Number(raw.rejectedPromotions) || 0;
     p.cooldownBlocks = Number(raw.cooldownBlocks) || 0;
+    // Added after the first deployment, so state written by that build has no
+    // such field. 0 is the true value there: that build never audited anything.
+    // Not a version bump — an absent counter defaults correctly, and bumping
+    // would throw away a real gate's learning to add a number.
+    p.auditObservations = Number(raw.auditObservations) || 0;
+    p.seeded = raw.seeded && typeof raw.seeded === "object" ? raw.seeded : null;
     p.history = history;
     p.restored = { ok: true, reason: null, everStored: true };
     return p;

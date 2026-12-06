@@ -1,4 +1,4 @@
-import { Policy } from "./policy.js";
+import { Policy, DEFAULT_AUDIT_RATE } from "./policy.js";
 import { bucketOf } from "./buckets.js";
 import { netMinutes, per100, DEFAULT_K } from "./costs.js";
 import { mulberry32 } from "./rng.js";
@@ -7,8 +7,12 @@ import { mulberry32 } from "./rng.js";
  * A bucket the gate auto-advances is a bucket it stops seeing. Audit sampling is
  * the only reason drift is ever noticed — and it costs real reviewer time, which
  * is charged honestly below (an audited request saves nothing).
+ *
+ * One constant, defined in policy.js, used by both the benchmark and the live
+ * gate. Two copies of this number is how the measured rate and the shipped rate
+ * drift apart without anybody noticing.
  */
-export const DEFAULT_AUDIT_RATE = 0.2; // §6.5: benchmarked across 6 seeds, see bin/sweep.mjs
+export { DEFAULT_AUDIT_RATE } from "./policy.js";
 
 function emptyTally() {
   return { n: 0, autoAdvanced: 0, audited: 0, routed: 0, misses: 0, minutes: 0 };
@@ -126,7 +130,8 @@ export function runHeldOut(stream, opts = {}) {
  * Published next to the learned result, especially when it wins.
  */
 export function runBaseline(stream, opts = {}) {
-  const { k = DEFAULT_K, threshold = 1000, name = `auto-advance if amount < $${1000}` } = opts;
+  const { k = DEFAULT_K, threshold = 1000 } = opts;
+  const { name = `auto-advance if amount < $${threshold}` } = opts;
   const tally = emptyTally();
   const perBucketMiss = new Map();
   for (const req of stream) {

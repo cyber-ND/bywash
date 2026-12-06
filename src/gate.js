@@ -4,7 +4,50 @@ import { autoAdvanceThreshold, REVIEW_MINUTES } from "./costs.js";
 import { serialize, deserialize } from "./state.js";
 
 export const STATE_KEY = "bywash-policy";
-export const PROMOTE_EVERY = 25; // live traffic is slower than a benchmark stream
+export const PROMOTE_EVERY = 250; // the cadence every published number was measured at
+
+/**
+ * Which auto-advanced requests go to a person anyway.
+ *
+ * Deterministic in the request, not random. `bywash-decide` is a read-only
+ * tool an agent may call twice about the same request, and a gate that said
+ * "auto" and then "send it to a human" to the same question is a gate nobody
+ * trusts. Hashing means the same request always gets the same answer, while
+ * across a population of different requests the share sampled is the rate.
+ *
+ * Pass a stable `requestId` and the sample follows the request. Without one it
+ * follows the request's own fields, which is weaker — two identical requests
+ * are one draw — and is why the id is worth passing.
+ */
+export function auditDraw(req) {
+  const key =
+    req?.requestId != null
+      ? String(req.requestId)
+      : `${req?.type}|${req?.amount}|${req?.vendorKnown}`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  // FNV-1a alone diffuses its low bits badly, and request ids are sequential.
+  // Without this finalizer the first 200 ids of "R-0", "R-1", ... all landed
+  // above the rate: a freshly deployed gate audited NOTHING for its first few
+  // hundred requests, which is exactly when its evidence is thinnest. Caught by
+  // the test below, not by reading the code. Murmur3's avalanche fixes it.
+  h ^= h >>> 16;
+  h = Math.imul(h, 2246822507);
+  h ^= h >>> 13;
+  h = Math.imul(h, 3266489909);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+/** Would this request be pulled into the audit sample, given the live policy? */
+export function isAudited(policy, req) {
+  const bucket = bucketOf(req);
+  if ((policy.table.get(bucket) ?? "human") !== "auto") return false;
+  return auditDraw(req) < policy.opts.auditRate;
+}
 
 /**
  * The live gate. Everything here is pure except `store`, which is any object
@@ -35,10 +78,24 @@ export function explainDecision(policy, req) {
   const c = policy.counts.get(bucket) ?? { n: 0, s: 0 };
   const threshold = autoAdvanceThreshold(policy.opts.k);
   const upper = wilsonUpper(c.s, c.n, policy.opts.z);
-  const decision = policy.decide(bucket);
+  const classDecision = policy.decide(bucket);
+
+  // The audit sample. A class on 'auto' stops producing evidence, so the gate
+  // keeps buying some: this request goes to a person even though its class
+  // would be waved through. The first deployed build had no such path, which
+  // made the live gate the auditRate=0 configuration that test/evaluate.test.mjs
+  // proves never notices drift. The benchmark had the loop; the product did not.
+  const audited = classDecision === "auto" && auditDraw(req) < policy.opts.auditRate;
+  const decision = audited ? "human" : classDecision;
 
   let reason;
-  if (c.n === 0) {
+  if (audited) {
+    reason =
+      `this class is auto-advanced, but this request is in the ` +
+      `${pct(policy.opts.auditRate)} audit sample, so it goes to a person ` +
+      `anyway. That is routine and says nothing about this request: it is how ` +
+      `the gate keeps learning about a class it has stopped seeing`;
+  } else if (c.n === 0) {
     reason = "no reviews recorded for this class yet, so it goes to a human";
   } else if (c.n < policy.opts.minEvidence && decision === "human") {
     reason =
@@ -58,6 +115,10 @@ export function explainDecision(policy, req) {
   return {
     bucket,
     decision,
+    // What the class is set to, apart from the sample. An auto class that
+    // routed this one request is not a class the gate has turned off.
+    classDecision,
+    audited,
     policyVersion: policy.version,
     // Both forms on purpose. The raw floats are for anything that computes;
     // the formatted strings are for the Rovo agent, which is told never to
@@ -96,13 +157,24 @@ function pct(x) {
 export async function recordOutcome(store, req, neededHuman) {
   const policy = await loadPolicy(store);
   const bucket = bucketOf(req);
+  // Whether this came from the audit sample is the gate's own arithmetic, from
+  // the same draw that routed it. Asking the caller would mean trusting an LLM
+  // to classify the evidence it is submitting.
+  const audited = isAudited(policy, req);
   policy.observe(bucket, neededHuman);
+  if (audited) policy.auditObservations += 1;
 
   const total = [...policy.counts.values()].reduce((a, c) => a + c.n, 0);
   const change = total % PROMOTE_EVERY === 0 ? policy.maybePromote(total) : null;
 
   await savePolicy(store, policy);
-  return { bucket, observations: policy.counts.get(bucket), change, policyVersion: policy.version };
+  return {
+    bucket,
+    audited,
+    observations: policy.counts.get(bucket),
+    change,
+    policyVersion: policy.version,
+  };
 }
 
 /** Everything the admin page needs about the live policy, in one read. */
@@ -121,6 +193,8 @@ export function policyReport(policy) {
 
   return {
     version: policy.version,
+    // null on a real gate. An object here means every row below is fiction.
+    seeded: policy.seeded ?? null,
     // If the stored state could not be read, the table below is a fresh gate,
     // not a learned one. The admin page says so rather than looking normal.
     restored: policy.restored ?? { ok: true, reason: null },
@@ -131,7 +205,16 @@ export function policyReport(policy) {
     humanCount: rows.filter((r) => r.decision === "human").length,
     guards: {
       looseningsRefused: policy.rejectedPromotions,
-      cooldownBlocks: policy.cooldownBlocks,
+      // Promotion ATTEMPTS blocked by a cooldown, not distinct buckets: one
+      // bucket in cooldown counts once per attempt. Named for what it counts.
+      cooldownBlockedAttempts: policy.cooldownBlocks,
+    },
+    audit: {
+      rate: policy.opts.auditRate,
+      observations: policy.auditObservations,
+      // Of everything the gate has learned, how much it had to ask for. On a
+      // gate with auto classes this sitting at 0 means the loop is not turning.
+      share: policy.totalObservations() ? policy.auditObservations / policy.totalObservations() : 0,
     },
     rows,
     history: policy.history.slice(-15).reverse(),

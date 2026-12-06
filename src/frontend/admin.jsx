@@ -66,8 +66,26 @@ function LivePolicy({ report, onReload, onReset, busy }) {
 
       <Text>
         Guards: {guards.looseningsRefused} loosenings refused for too little gain,
-        {" "}{guards.cooldownBlocks} held back by the cooldown after a revert.
+        {" "}{guards.cooldownBlockedAttempts} promotion attempts held back by the
+        cooldown after a revert.
       </Text>
+
+      {/*
+        The loop, made visible. A class on auto stops producing evidence, so
+        the gate buys some back. If this reads 0 while classes are on auto, the
+        gate is not learning about them and the table above is going stale —
+        which is precisely the state the first deployed build shipped in.
+      */}
+      {report.audit && (
+        <Text>
+          Audit sample: {pct(report.audit.rate)} of auto-advanced requests still
+          go to a person. {report.audit.observations} of {report.totalObservations}{" "}
+          reviews recorded came back that way
+          {report.autoCount > 0 && report.audit.observations === 0
+            ? " — nothing yet, so the auto classes below are running unwatched."
+            : "."}
+        </Text>
+      )}
 
       {rows.length === 0 ? (
         <SectionMessage title="Nothing learned yet" appearance="information">
@@ -168,7 +186,7 @@ function Simulator({ onSeed, busy }) {
         <Button appearance="primary" onClick={run} isDisabled={running}>
           {running ? "Running…" : "Run with these settings"}
         </Button>
-        <Button onClick={() => onSeed(audit / 100)} isDisabled={busy || running}>
+        <Button onClick={() => onSeed(audit / 100, k)} isDisabled={busy || running}>
           Seed the live policy from this (simulated)
         </Button>
       </ButtonGroup>
@@ -320,10 +338,12 @@ const App = () => {
     } finally { setBusy(false); }
   };
 
-  const seed = async (auditRate) => {
+  const seed = async (auditRate, k) => {
     setBusy(true);
     try {
-      const r = await invoke("seedFromSimulation", { upTo: 7200, auditRate });
+      // k goes with it. Without it the button seeded a K=10 gate while the
+      // panel the user had just dialled in showed something else.
+      const r = await invoke("seedFromSimulation", { upTo: 7200, auditRate, k });
       setReport(r.report);
       setSeeded(r);
     } finally { setBusy(false); }
@@ -338,12 +358,22 @@ const App = () => {
         actually did.
       </Text>
 
-      {seeded && (
-        <SectionMessage title="Live policy seeded from simulated history" appearance="warning">
+      {/*
+        Driven by report.seeded, which is stored with the policy — NOT by the
+        useState set when the button is pressed. That version vanished on
+        reload while the Rovo tool went on reporting generated counts as real
+        reviewer history.
+      */}
+      {(report?.seeded ?? seeded) && (
+        <SectionMessage title="This policy is simulated, not learned" appearance="warning">
           <Text>
-            The table below was learned from {seeded.seededFrom} generated
-            requests, not from real approvals
-            {seeded.driftIncluded ? ", and includes the simulated drift" : ", stopping before the simulated drift"}.
+            Every count below came from {(report?.seeded?.upTo) ?? seeded?.seededFrom}{" "}
+            generated requests, not from anything a reviewer did
+            {((report?.seeded?.upTo ?? seeded?.seededFrom) > 7200)
+              ? ", and includes the simulated drift"
+              : ", stopping before the simulated drift"}.
+            {report?.seeded?.at ? ` Seeded ${report.seeded.at}.` : ""} Press Reset
+            to clear it.
           </Text>
         </SectionMessage>
       )}

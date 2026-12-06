@@ -11,7 +11,7 @@ import {
   resetPolicy,
 } from "./gate.js";
 import { makeStream, DRIFT, TYPES } from "./stream.js";
-import { runPrequential, runHeldOut, runBaseline } from "./evaluate.js";
+import { runPrequential, runHeldOut, runBaseline, DEFAULT_AUDIT_RATE } from "./evaluate.js";
 import { AMOUNT_BANDS } from "./buckets.js";
 import { DEFAULT_K } from "./costs.js";
 
@@ -24,16 +24,45 @@ const store = {
   set: (key, value) => kvs.set(key, value),
 };
 
-/** Inputs arrive from an LLM, so none of them are trusted. */
+/**
+ * Inputs arrive from an LLM, so none of them are trusted.
+ *
+ * REFUSING is the point. The first version coerced: an unrecognised type
+ * became "procurement", an unparseable amount became 0 (band "<1k"), anything
+ * non-boolean became false. So an agent asking about `type: "purchase"` got a
+ * confident, evidence-backed answer about a different class — and
+ * bywash-record wrote that reviewer's verdict into the wrong class's
+ * counters, where it would go on affecting real decisions forever. A gate
+ * that quietly answers a question nobody asked is worse than one that says no.
+ */
 function normalizeRequest(input = {}) {
-  const type = TYPES.includes(input.type) ? input.type : "procurement";
-  const raw = Number(input.amount);
-  const amount = Number.isFinite(raw) && raw >= 0 ? raw : 0;
-  const vendorKnown =
-    typeof input.vendorKnown === "boolean"
-      ? input.vendorKnown
-      : String(input.vendorKnown).toLowerCase() === "true";
-  return { type, amount, vendorKnown };
+  const problems = [];
+  if (!TYPES.includes(input.type)) {
+    problems.push(`type must be one of ${TYPES.join(", ")} — got ${JSON.stringify(input?.type)}`);
+  }
+  const amount = Number(input.amount);
+  if (!Number.isFinite(amount) || amount < 0) {
+    problems.push(`amount must be a number of dollars, 0 or more — got ${JSON.stringify(input?.amount)}`);
+  }
+  let vendorKnown;
+  if (typeof input.vendorKnown === "boolean") vendorKnown = input.vendorKnown;
+  else if (input.vendorKnown === "true") vendorKnown = true;
+  else if (input.vendorKnown === "false") vendorKnown = false;
+  else problems.push(`vendorKnown must be true or false — got ${JSON.stringify(input?.vendorKnown)}`);
+
+  if (problems.length) return { ok: false, problems };
+  return { ok: true, req: { type: input.type, amount, vendorKnown, requestId: input.requestId } };
+}
+
+/** What an action returns instead of guessing. */
+function refuse(problems) {
+  return {
+    error: "The gate cannot answer this request as given.",
+    problems,
+    note:
+      "Do not retry with a guess at the missing value, and do not describe " +
+      "this as a decision. Ask the person for the exact value.",
+  };
 }
 
 // ---------------------------------------------------------------- admin page
@@ -59,8 +88,8 @@ resolver.define("resetPolicy", async () => {
  * an ordinary resolver call, not a job.
  */
 resolver.define("simulate", async ({ payload }) => {
-  const k = clamp(Number(payload?.k) || DEFAULT_K, 2, 25);
-  const auditRate = clamp(Number(payload?.auditRate ?? 0.2), 0, 1);
+  const k = clamp(payload?.k, 2, 25, DEFAULT_K);
+  const auditRate = clamp(payload?.auditRate, 0, 1, DEFAULT_AUDIT_RATE);
   const n = 12000;
   const driftAt = 7200;
 
@@ -103,14 +132,27 @@ function summarize(r) {
   };
 }
 
-function clamp(x, lo, hi) {
-  return Math.min(hi, Math.max(lo, x));
+/**
+ * NaN-safe on purpose. `Math.min(hi, Math.max(lo, NaN))` is NaN, and a NaN
+ * audit rate makes every `rand() < rate` false — so the gate silently stops
+ * auditing and nothing anywhere says so. A clamp that passes NaN through is
+ * not a clamp.
+ */
+function clamp(x, lo, hi, fallback = lo) {
+  // null is "not supplied", not zero. Number(null) is 0, which is finite, so
+  // a missing audit rate would have clamped to "never audit" and said nothing.
+  if (x === null || x === undefined || x === "") return fallback;
+  const n = Number(x);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(hi, Math.max(lo, n));
 }
 
 /** Try one request against the live policy, without recording anything. */
 resolver.define("tryRequest", async ({ payload }) => {
+  const parsed = normalizeRequest(payload);
+  if (!parsed.ok) return refuse(parsed.problems);
   const policy = await loadPolicy(store);
-  return explainDecision(policy, normalizeRequest(payload));
+  return explainDecision(policy, parsed.req);
 });
 
 /** Record a reviewer verdict against the live policy. */
@@ -128,10 +170,14 @@ resolver.define("recordVerdict", async ({ payload }) => {
  * a demo that lies.
  */
 resolver.define("seedFromSimulation", async ({ payload }) => {
-  const upTo = clamp(Number(payload?.upTo) || 7200, 100, 12000);
-  const auditRate = clamp(Number(payload?.auditRate ?? 0.2), 0, 1);
+  const upTo = clamp(payload?.upTo, 100, 12000, 7200);
+  const auditRate = clamp(payload?.auditRate, 0, 1, DEFAULT_AUDIT_RATE);
+  const k = clamp(payload?.k, 1, 100, DEFAULT_K);
   const stream = makeStream({ n: 12000, driftAt: 7200 }).slice(0, upTo);
-  const run = runPrequential(stream, { auditRate });
+  // k goes in. Without it the button seeded a K=10 gate while the panel above
+  // it showed the K the user had actually dialled in.
+  const run = runPrequential(stream, { auditRate, k });
+  run.policy.seeded = { simulated: true, upTo, auditRate, k, at: new Date().toISOString() };
   await savePolicy(store, run.policy);
   return {
     seededFrom: upTo,
@@ -152,25 +198,40 @@ export const handler = resolver.getDefinitions();
 // ------------------------------------------------------- Rovo actions / MCP
 
 export async function decideRequest(payload) {
-  const req = normalizeRequest(payload);
+  const parsed = normalizeRequest(payload);
+  if (!parsed.ok) return refuse(parsed.problems);
   const policy = await loadPolicy(store);
-  const out = explainDecision(policy, req);
+  const out = explainDecision(policy, parsed.req);
   return {
-    request: req,
+    request: parsed.req,
     ...out,
     note:
       "These numbers come from the gate's own counters. Quote them; do not " +
-      "estimate, round or restate the decision in your own terms.",
+      "estimate, round or restate the decision in your own terms." +
+      (out.audited
+        ? " This one is an audit sample: the class is auto-advanced and this " +
+          "request was drawn to go to a person anyway. Say that plainly — it " +
+          "is not a judgement that this request looks risky."
+        : ""),
   };
 }
 
 export async function recordReviewOutcome(payload) {
-  const req = normalizeRequest(payload);
-  const neededHuman = Boolean(payload?.neededHuman);
+  const parsed = normalizeRequest(payload);
+  if (!parsed.ok) return refuse(parsed.problems);
+  if (typeof payload?.neededHuman !== "boolean") {
+    return refuse([`neededHuman must be true or false — got ${JSON.stringify(payload?.neededHuman)}`]);
+  }
+  const neededHuman = payload.neededHuman;
+  const req = parsed.req;
   const result = await recordOutcome(store, req, neededHuman);
   return {
     request: req,
     neededHuman,
+    // This tool CHANGES what the gate will decide for everyone. The agent is
+    // the one calling it, so every result says so out loud.
+    wrote: "This changed the gate's evidence for this class.",
+    audited: result.audited,
     bucket: result.bucket,
     observations: result.observations,
     policyVersion: result.policyVersion,
@@ -195,8 +256,22 @@ export async function describePolicy() {
     threshold: r.threshold,
     lastChanges: r.history.slice(0, 5),
     guards: r.guards,
+    audit: r.audit,
+    // Loud, first, and impossible to leave out of a summary.
+    ...(r.seeded
+      ? {
+          WARNING:
+            `This policy was NOT learned from reviewers. It was generated from ` +
+            `${r.seeded.upTo} simulated requests on ${r.seeded.at}. Every count ` +
+            `below is fiction. Say so before anything else, in any answer that ` +
+            `uses these numbers.`,
+          seeded: r.seeded,
+        }
+      : {}),
     note:
       "A class on 'auto' is a class the gate has stopped seeing, except for " +
-      "the audited sample. Drift there is noticed only through that sample.",
+      "the audited sample. Drift there is noticed only through that sample, " +
+      "so if audit.observations is 0 while classes are on 'auto', the gate is " +
+      "not learning about them at all and its confidence is stale.",
   };
 }

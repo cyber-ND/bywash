@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeStream } from "../src/stream.js";
 import { bucketOf, amountBand } from "../src/buckets.js";
-import { checkNoLabelLeak } from "../src/leakcheck.js";
+import { checkNoLabelLeak, checkDecisionsIgnoreLabel } from "../src/leakcheck.js";
 import { Policy } from "../src/policy.js";
 import { runPrequential } from "../src/evaluate.js";
 import { netMinutes, REVIEW_MINUTES, per100 } from "../src/costs.js";
@@ -112,4 +112,44 @@ test("MUTANT: scoring an audited request as a saving must be CAUGHT", () => {
 
 test("the review-minute constant is not secretly zero", () => {
   assert.ok(REVIEW_MINUTES > 0);
+});
+
+/**
+ * The second leak guard, which shipped exported and never called — the exact
+ * orphan pattern src/manifestcheck.js fails the build for in the manifest. A
+ * checker nobody calls is not a weaker checker, it is no checker.
+ */
+test("LEAK: the score is identical when the label is not enumerable", () => {
+  const stream = makeStream({ n: 3000 });
+  const r = checkDecisionsIgnoreLabel(stream, (s) => runPrequential(s));
+  assert.ok(r.ok, `hiding the label changed the score: ${r.a} vs ${r.b}`);
+});
+
+test("MUTATION: a run that builds features by enumeration fails the second guard", () => {
+  const stream = makeStream({ n: 3000 });
+  // How a leak actually arrives: features built from whatever keys the request
+  // happens to carry, one of which is the answer.
+  const enumerating = (s) => {
+    let minutes = 0;
+    for (const r of s) minutes += Object.keys(r).includes("needsHuman") ? -1 : 0;
+    return { per100: (minutes / s.length) * 100 };
+  };
+  const r = checkDecisionsIgnoreLabel(stream, enumerating);
+  assert.equal(r.ok, false, "the guard must notice a run that enumerates the label");
+});
+
+/**
+ * The guard's stated blind spot, asserted rather than described. If someone
+ * later strengthens the strip to a real delete, this test fails and tells them
+ * the limit is gone — which is the only way a known limit stays current.
+ */
+test("KNOWN LIMIT: the second guard does NOT catch a direct property read", () => {
+  const stream = makeStream({ n: 500 });
+  const direct = (s) => {
+    let minutes = 0;
+    for (const r of s) minutes += r.needsHuman ? -1 : 0;
+    return { per100: (minutes / s.length) * 100 };
+  };
+  const r = checkDecisionsIgnoreLabel(stream, direct);
+  assert.equal(r.ok, true, "documented limit: a direct read survives the strip");
 });
