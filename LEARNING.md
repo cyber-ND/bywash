@@ -22,6 +22,14 @@ My default sat on the wrong side of zero, one notch above a cliff: below 8% the
 gate never notices the drift at all. Changing it to 20% took the headline figure
 from +12.15 to +38.95 — a 3x swing from a constant I had never measured.
 
+> **SUPERSEDED.** There is no cliff. Run `npm run sweep` today: 5% notices the
+> drift on every stream and scores +20.8. The "cliff" was an artefact of the
+> learner as it stood that day, and the claim outlived it — including in the
+> header comment of `bin/sweep.mjs`, directly above a table that contradicted
+> it, where it sat until an outside reviewer read the two together. What is
+> true is flatter and less dramatic: every rate from 5% to 40% is positive and
+> notices the drift, and the low rates pay in variance, not in blindness.
+
 This is the §6.5 scar from the playbook repeating: *a measurement of a
 configuration you never deploy measures nothing.* `bin/sweep.mjs` now **fails with
 exit code 1** if the best rate ever stops matching the shipped one.
@@ -60,6 +68,16 @@ tracks the drift bucket by name.
 - **The policy churns.** Around the drift, `expense|<1k|new` flips auto -> human ->
   auto within 750 requests. The promotion guard tolerates it because each step
   looked better in isolation. There is no hysteresis.
+
+  > **FIXED LATER IN THIS FILE, AND LEFT CONTRADICTING ITSELF FOR WEEKS.**
+  > Hysteresis ships; `npm run churn` reports 0 loosening oscillations. This
+  > file is append-only, so a section called "What is still weak" went on
+  > describing a weakness two sections before the one that removed it. That is
+  > the failure mode of a document that is only ever added to: its credibility
+  > runs ahead of its accuracy, which is the exact thing it was written to
+  > prevent. Superseded entries are now marked where they stand rather than
+  > deleted — the record of what I believed at the time is the point of the
+  > file, but it has to be dated.
 - **The stream is synthetic.** Every number here comes from a seeded generator
   with a hand-written latent table. It is a faithful test of the mechanism and
   not evidence about any real approval queue.
@@ -116,7 +134,14 @@ in a definition.
 
 With the learner changed, `bin/sweep.mjs` flagged a mismatch and named 5% as the
 new best. On 24 streams instead of 6, 5% has a mean of 21.2 and a **worst case of
--45.6**, while 16-20% sits at 31-32 with a worst case around +12. The 6-seed
+-45.6**, while 16-20% sits at 31-32 with a worst case around +12.
+
+> **NUMBERS NO LONGER REPRODUCE.** `npm run sweep` today: 5% has mean 20.8 and
+> a minimum of **-3.6**; 16% bottoms out at +7.0 and 20% at +4.3. The means
+> roughly hold, the worst cases do not. Later engine changes moved them and
+> nothing re-read this paragraph. The conclusion — that the 6-seed answer was
+> noise — survives; the figures quoted for it do not, and quoting stale figures
+> in support of a lecture about measurement discipline is its own lesson. The 6-seed
 answer was noise. The sweep now runs 24 streams and accepts any rate within one
 standard deviation of the best, rather than chasing the maximum of a small sample.
 
@@ -130,6 +155,13 @@ standard deviation of the best, rather than chasing the maximum of a small sampl
 | time to notice the drift | 800 requests | **550** |
 | loosening oscillations (6 streams) | 3 | **0** |
 | guards observed firing | 1 of 3 | **3 of 3** |
+
+> **"3 of 3" is across six streams, not on the headline one.** On seed
+> 20261205 — the seed every published number comes from — `npm run report`
+> prints "refused 0 times", and the cooldown blocks nothing either. The guards
+> do fire, on other streams; on this one they are as invisible as the
+> decoration I declared fixed. Worth saying because the table reads as though
+> the flagship run demonstrates all three, and it does not.
 
 ## Wrapping it as a Forge app
 
@@ -207,7 +239,7 @@ part nothing tests — could not be validated at all.
 a function that exists, every function is referenced by something, every action
 the agent and the MCP server list is defined, every action input has a type Rovo
 accepts, `storage:app` is present, and resource paths exist on disk.
-`test/manifestcheck.test.mjs` breaks the real manifest sixteen ways and asserts
+`test/manifestcheck.test.mjs` breaks the real manifest 21 ways and asserts
 each one is caught, plus a test that each mutation actually changed the manifest
 — because a mutation test that mutates nothing passes forever.
 
@@ -340,3 +372,103 @@ threshold **10.0%**, decision human. All four match the table.
 
 The general shape: when you forbid a model from reformatting its inputs, you
 have made the format of those inputs part of the user interface.
+
+## Three strangers read it, and two found the same hole
+
+Playbook §8: before submitting, have it reviewed by agents that cannot see your
+notes. I cloned the repo to a scratch directory, copied `node_modules` in, and
+gave three reviewers no hypotheses — one to check every claim against the code,
+one to attack the strongest claim and audit the least-tested file, one to score
+honesty separately from engineering.
+
+**The first found that nothing defended the published figures.** Every number
+reproduced to the stated decimal, which is the result I wanted — but it changed
+`REVIEW_MINUTES` from 6 to 5 and watched the headline move from +45.40 to
++37.83 with all 101 tests still green. I reproduced that exactly.
+`test/published.test.mjs` now asserts each figure twice: that the engine still
+computes it, and that README.md still states it. Either can rot alone; together
+they cannot. The same mutation now fails six tests.
+
+**The second and third, independently, found that the audit sampling was not in
+the product.**
+
+This is the one that mattered. The whole pitch rests on a gate that keeps
+watching a class it has stopped seeing. `src/evaluate.js` implements that and
+`test/evaluate.test.mjs` proves it is load-bearing — at `auditRate: 0` the drift
+is never noticed, on any seed, forever. The shipped gate was `auditRate: 0`.
+`explainDecision` returned auto or human and nothing else. There was no sampling
+path in `src/gate.js` at all.
+
+Meanwhile this README said, in the present tense, in the section arguing why
+this is more than a rule: *"So 20% of auto-advanced requests still go to a
+person."* And rule 4 of the Rovo prompt instructed the agent to tell users that
+the gate's confidence rests on that sample. I had written an assurance into a
+language model's mouth about a mechanism the product did not contain.
+
+Measured cost of the defect, 24 streams: mean **-67.8** and **0 of 24** reverts
+at rate 0, against **+31.1** and 23 of 24 at the rate I thought I was shipping.
+Not a degradation. The opposite sign.
+
+How it survived: the engine files are imported unchanged by the Forge
+functions, and I had said so often enough — *"the gate that ships is the gate
+that was measured"* — that I stopped checking whether it was true. It was true
+of `policy.js`. The audit loop never lived in `policy.js`. It lived in the
+harness that drives it, and the Forge app has a different driver. One sentence
+of mine, repeated until it did the work of a test.
+
+**Writing the fix produced a second defect, which a test caught and I would
+not have.** The live draw has to be deterministic in the request, because
+`bywash-decide` is read-only and an agent may ask twice; a gate that answers
+differently the second time is useless. So I hashed the request id with FNV-1a.
+Across 5,000 random ids it sampled 19.3% — correct. Across the first 200
+*sequential* ids it sampled **zero**. FNV-1a diffuses its low bits poorly and
+real request ids are sequential, so a freshly deployed gate would have watched
+nothing for its first few hundred requests, when its evidence is thinnest. A
+murmur3 finalizer fixes it. The lesson is in which test caught it: the aggregate
+test passed the entire time, and only a test written against the shape of real
+input found it.
+
+**The third finding I have not fixed, because it is a trade and not a bug.**
+Reviewer two took my own `Policy` class, turned every guard off, and beat the
+shipped configuration by **+7.70 net minutes per 100** across my own 24 seeds,
+winning on 17, still reverting the drift. A 20-line sliding-window counter with
+no Wilson bound scored higher still. The machinery I sell as the differentiator
+makes the number worse.
+
+I reproduced it and kept the guards, because they buy something the minutes
+column cannot see: 8.6 policy changes a stream instead of 21.5, and 3.25
+reversals instead of 15.17. A gate that flips a class in and out of auto fifteen
+times is one an admin switches off, and a switched-off gate scores zero. But
+that is an argument I had never made, because I had never run the ablation — I
+had simply placed the guards under a heading that said they made it better. The
+ablation is now `npm run ablate`, and the README states the trade in both units.
+
+**And the sweep's safety predicate did not require the event.** "Noticed the
+drift" meant the class was on human review when the stream ended, which is also
+true of a class that was never loosened. Seed 175218 passes that test with no
+post-drift revert in its history. The honest count is 23 of 24, not 24 of 24,
+and the script now says MISMATCH about its own shipped rate rather than passing
+itself.
+
+The rest, all confirmed before I touched anything: the demo button wrote a
+policy fabricated from 7,200 generated requests into live storage with the
+"simulated" marker held in React state, so it died on reload while the MCP tool
+reported 5,978 invented observations as real reviewer history. `normalizeRequest`
+coerced an unknown type to `procurement` and an unparseable amount to 0 — the
+most auto-advanced class — so an agent asking about one thing got a confident,
+evidence-backed answer about another, and `bywash-record` wrote the verdict into
+the wrong counters permanently. `clamp` passed NaN through, so a bad audit rate
+silently meant never audit. `PROMOTE_EVERY` was 25 in the product and 250 in
+every benchmark. A leak checker was exported and never called — the exact orphan
+pattern my own manifest checker fails the build for, two sections after I told
+the story of catching two orphaned resolvers.
+
+**What I take from it.** I had written that the corrections are the part of a
+submission that cannot be faked. That sentence was the least defensible thing in
+the repository, and it is now deleted: a list of scars is the *easiest* thing to
+invent, and it asks for trust exactly where verification stops. Three readers
+who could not see this file found, between them, one defect that inverted the
+product's headline claim, one that put fabricated history behind a tool that
+reports it as real, and one that made my central design argument backwards. None
+of that was reachable by writing more carefully. It was reachable by someone
+else running the code.

@@ -12,7 +12,8 @@
     "lint:forge": "forge lint",
     "deploy": "forge deploy",
     "manifest": "node bin/manifest-check.mjs",
-    "check": "node bin/manifest-check.mjs && npm test"
+    "check": "node bin/manifest-check.mjs && npm test",
+    "ablate": "node bin/ablate.mjs"
   },
   "engines": {
     "node": ">=22"

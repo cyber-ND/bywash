@@ -24,6 +24,22 @@ import { runPrequential, runHeldOut, runBaseline } from "../src/evaluate.js";
  * `npm run report`, decide whether the new number is better, and update BOTH
  * this file and README.md in the same commit.
  */
+/**
+ * The 24-seed claims, added after two reviews found the README quoting a
+ * single seed for value while quoting the 24-seed panel for safety. These are
+ * the numbers that are easiest to let rot, because nothing but this file reads
+ * them.
+ */
+const PANEL = {
+  prequentialMean: "+31.1",
+  learnedPreDrift: "+59.55",
+  baselinePreDrift: "+62.75",
+  marginOfLearning: "-3.20",
+  reverts: 23,
+  seeds: 24,
+  sameWindowLive: "+40.90",
+};
+
 const PUBLISHED = {
   prequential: { per100: "+45.40", misses: 88 },
   heldOutSpanningDrift: { per100: "-181.00", misses: 312 },
@@ -125,4 +141,55 @@ test("MUTATION: a change to the cost constant must move a published number", asy
   const scaled = (R.prequential.per100 / REVIEW_MINUTES) * 5;
   assert.notEqual(f(scaled), PUBLISHED.prequential.per100,
     "if this is equal, the published figures do not depend on the cost constant and this lock is meaningless");
+});
+
+import { runHeldOut as _rh, runBaseline as _rb } from "../src/evaluate.js";
+import { DRIFT as _D } from "../src/stream.js";
+
+const SEEDS = Array.from({ length: 24 }, (_, i) => 1000 + i * 7919);
+
+/**
+ * Slower than the rest of the suite (24 streams of 12,000) and worth it. The
+ * one-seed headline and the 24-seed mean differ by 14 minutes per 100, and the
+ * pre-drift margin changes SIGN between them. A README that quotes one and not
+ * the other is picking.
+ */
+test("PUBLISHED: the 24-seed panel still says what the README says", () => {
+  const rows = SEEDS.map((seed) => {
+    const stream = makeStream({ seed });
+    const driftAt = stream.findIndex((r) => r.drifted);
+    const run = runPrequential(stream);
+    const pre = stream.slice(0, driftAt);
+    return {
+      per100: run.per100,
+      learned: _rh(pre, { splitAt: 0.5 }).per100,
+      base: _rb(pre).per100,
+      reverted: run.policy.history.some(
+        (h) => h.at > driftAt &&
+          h.changes.some((c) => c.bucket === _D.bucket && c.from === "auto" && c.to === "human")
+      ),
+    };
+  });
+  const mean = (f) => rows.reduce((a, r) => a + f(r), 0) / rows.length;
+  const f2 = (x) => (x >= 0 ? "+" : "") + x.toFixed(2);
+
+  assert.equal((mean((r) => r.per100) >= 0 ? "+" : "") + mean((r) => r.per100).toFixed(1), PANEL.prequentialMean);
+  assert.equal(f2(mean((r) => r.learned)), PANEL.learnedPreDrift);
+  assert.equal(f2(mean((r) => r.base)), PANEL.baselinePreDrift);
+  assert.equal(f2(mean((r) => r.learned - r.base)), PANEL.marginOfLearning);
+  assert.ok(
+    mean((r) => r.learned - r.base) < 0,
+    "the hand rule must still win pre-drift — if this flips, the README's most self-damaging claim is stale"
+  );
+  assert.equal(rows.filter((r) => r.reverted).length, PANEL.reverts);
+});
+
+test("PUBLISHED: README still states the 24-seed panel and the honest revert count", () => {
+  for (const v of [PANEL.prequentialMean, PANEL.learnedPreDrift, PANEL.baselinePreDrift,
+                   PANEL.marginOfLearning, PANEL.sameWindowLive]) {
+    assert.ok(README_PLAIN.includes(v.replace("-", "\u2212")) || README_PLAIN.includes(v),
+      `README no longer states ${v}`);
+  }
+  assert.ok(/23 of 24/.test(README_PLAIN), "README must state 23 of 24, not 24 of 24");
+  assert.ok(!/24 of 24 revert/.test(README_PLAIN), "the old 24 of 24 revert claim is back");
 });
