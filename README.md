@@ -43,7 +43,7 @@ was just reverted must earn its way back over 150 further observations.
 Run them yourself:
 
 ```bash
-npm test        # 101 tests
+npm test        # 117 tests
 npm run report  # the table below
 npm run sweep   # the audit-rate sweep, 24 streams
 npm run churn   # policy oscillation, 6 streams
@@ -137,6 +137,9 @@ npx forge lint     # Atlassian's own validation
 
 Every checker in this repo is mutation-tested: fed exactly the defect it exists
 to catch, and asserted to fail. A checker nobody has watched fail is decoration.
+`test/published.test.mjs` goes further and pins the figures in this README to
+both the engine and this document, so neither can drift from the other in
+silence.
 `test/mutation.test.mjs`, `test/manifestcheck.test.mjs` and `test/state.test.mjs`
 carry those cases.
 
