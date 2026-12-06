@@ -131,3 +131,15 @@ test("SEEDED: a simulated policy is marked, and the mark survives storage", () =
 test("SEEDED: a real gate is not marked", () => {
   assert.equal(policyReport(deserialize(serialize(autoGate()))).seeded, null);
 });
+
+test("SEEDED: a seeded policy carries the simulated run's audit count", async () => {
+  const { makeStream } = await import("../src/stream.js");
+  const { runPrequential } = await import("../src/evaluate.js");
+  const run = runPrequential(makeStream({ n: 3000 }));
+  assert.ok(run.tally.audited > 0, "the benchmark must audit, or this test proves nothing");
+  // What the seeding resolver does, asserted here because index.js needs Forge.
+  run.policy.auditObservations = run.tally.audited;
+  const r = policyReport(deserialize(serialize(run.policy)));
+  assert.equal(r.audit.observations, run.tally.audited);
+  assert.ok(r.audit.share > 0, "a seeded gate must not claim it is running unwatched");
+});

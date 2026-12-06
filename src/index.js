@@ -177,6 +177,13 @@ resolver.define("seedFromSimulation", async ({ payload }) => {
   // k goes in. Without it the button seeded a K=10 gate while the panel above
   // it showed the K the user had actually dialled in.
   const run = runPrequential(stream, { auditRate, k });
+  // Carry the simulated run's audit count onto the policy. Without this a
+  // freshly seeded gate reported "0 reviews came back from the audit sample,
+  // so these classes are running unwatched" about a run in which the sample
+  // did the work — true of the counter, false about the gate, and alarming in
+  // the wrong direction. The benchmark tallies audits; the Policy object did
+  // not, so the number was lost on the way across.
+  run.policy.auditObservations = run.tally.audited;
   run.policy.seeded = { simulated: true, upTo, auditRate, k, at: new Date().toISOString() };
   await savePolicy(store, run.policy);
   return {
