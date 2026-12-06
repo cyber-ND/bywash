@@ -73,9 +73,46 @@ export function checkManifest(manifest, { fileExists } = {}) {
     problems.push("rovo:mcp is declared but app.rovo metadata is missing (required from 2027-01-05)");
   }
 
+  // Length limits, every one of them learned from `forge lint` rejecting this
+  // manifest rather than from the docs, which state none of them. The bundled
+  // schema in @forge/manifest does not carry them either — the CLI validates
+  // against a newer one it fetches — so these are written down here to stop the
+  // same half hour being spent twice.
+  const LIMITS = [
+    ["action description", 255],
+    ["app.rovo.description", 100],
+    ["app.rovo.tag", 8],
+    ["rovo:agent name", 30],
+    ["rovo:mcp name", 30],
+  ];
+  const limit = (what) => LIMITS.find(([n]) => n === what)[1];
+
+  const rovo = manifest?.app?.rovo;
+  if (rovo) {
+    if (typeof rovo.tag !== "string") problems.push("app.rovo.tag is missing");
+    else if (rovo.tag.length > limit("app.rovo.tag")) {
+      problems.push(`app.rovo.tag is ${rovo.tag.length} characters; the limit is ${limit("app.rovo.tag")}`);
+    }
+    if (typeof rovo.description !== "string") problems.push("app.rovo.description is missing");
+    else if (rovo.description.length > limit("app.rovo.description")) {
+      problems.push(`app.rovo.description is ${rovo.description.length} characters; the limit is ${limit("app.rovo.description")}`);
+    }
+    if (!Array.isArray(rovo.keywords) || rovo.keywords.length === 0) {
+      problems.push("app.rovo.keywords is missing or empty");
+    }
+    for (const k of Object.keys(rovo)) {
+      if (!["tag", "description", "keywords"].includes(k)) {
+        problems.push(`app.rovo has property "${k}", which Forge does not accept`);
+      }
+    }
+  }
+
   // Every action needs the fields Rovo uses to decide when to call it.
   for (const a of m.action ?? []) {
     if (!a.description) problems.push(`action "${a.key}" has no description; the agent decides when to call it from that text`);
+    else if (a.description.length > 255) {
+      problems.push(`action "${a.key}" description is ${a.description.length} characters; the limit is 255`);
+    }
     if (!["GET", "CREATE", "UPDATE", "DELETE", "TRIGGER"].includes(a.actionVerb)) {
       problems.push(`action "${a.key}" has actionVerb "${a.actionVerb}", which is not one of GET, CREATE, UPDATE, DELETE, TRIGGER`);
     }

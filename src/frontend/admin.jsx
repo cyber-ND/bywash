@@ -331,7 +331,7 @@ const App = () => {
 
   return (
     <Stack space="space.300">
-      <Heading as="h1">Bywash</Heading>
+      {/* Jira already renders the module title above this, so no <h1> here. */}
       <Text>
         An approval gate that starts by sending everything to a human, and earns
         the right to stop — one class of request at a time, from what reviewers

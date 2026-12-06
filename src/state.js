@@ -30,16 +30,32 @@ export function serialize(policy) {
   };
 }
 
+/**
+ * A gate with no stored state is not a broken gate.
+ *
+ * The first deployed build reported "the stored policy could not be read" in
+ * red on every fresh install, because it treated "nothing there yet" as a
+ * failed restore. Those are different events and only one of them should
+ * alarm anybody: an empty gate is how every install starts, while an
+ * unreadable one means learning was lost. Crying wolf on day one teaches an
+ * admin to ignore the banner that matters.
+ */
+function blank() {
+  const p = new Policy();
+  p.restored = { ok: true, reason: null, everStored: false };
+  return p;
+}
+
 function fresh(reason) {
   const p = new Policy();
-  p.restored = { ok: false, reason };
+  p.restored = { ok: false, reason, everStored: true };
   return p;
 }
 
 const pairs = (x) => (Array.isArray(x) ? x : null);
 
 export function deserialize(raw) {
-  if (raw === undefined || raw === null) return fresh("nothing stored yet");
+  if (raw === undefined || raw === null) return blank();
   if (typeof raw !== "object") return fresh("stored value is not an object");
   if (raw.stateVersion !== STATE_VERSION) {
     return fresh(`stored state is version ${raw.stateVersion ?? "unknown"}, this app writes version ${STATE_VERSION}`);
@@ -67,7 +83,7 @@ export function deserialize(raw) {
     p.rejectedPromotions = Number(raw.rejectedPromotions) || 0;
     p.cooldownBlocks = Number(raw.cooldownBlocks) || 0;
     p.history = history;
-    p.restored = { ok: true, reason: null };
+    p.restored = { ok: true, reason: null, everStored: true };
     return p;
   } catch (e) {
     return fresh(`stored state could not be read (${e.message}); starting over with every class on human review`);

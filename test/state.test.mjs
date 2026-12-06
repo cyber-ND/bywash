@@ -110,12 +110,30 @@ test("MUTATION: dropping the cooldown ledger lets a reverted bucket return early
 
 test("a failed restore is announced, not disguised as a fresh install", () => {
   const silent = [];
-  for (const bad of [{ stateVersion: 1, counts: {} }, { stateVersion: 99 }, "nonsense", null]) {
+  for (const bad of [{ stateVersion: 1, counts: {} }, { stateVersion: 99 }, "nonsense"]) {
     const p = deserialize(bad);
     assert.equal(p.counts.size, 0);
     if (p.restored?.ok !== false || !p.restored?.reason) silent.push(JSON.stringify(bad));
   }
   assert.deepEqual(silent, [], "a gate that forgot everything must say why; these did not");
+});
+
+test("an install with nothing stored yet is normal, not a failure", () => {
+  // The first deployed build showed a red "could not be read" banner on every
+  // fresh install. An empty gate is how every install starts.
+  for (const empty of [undefined, null]) {
+    const p = deserialize(empty);
+    assert.equal(p.restored.ok, true, "an empty install must not report a failure");
+    assert.equal(p.restored.everStored, false);
+    assert.equal(p.decide("anything"), "human");
+  }
+});
+
+test("a restore that really failed is still announced", () => {
+  const p = deserialize({ stateVersion: 1, counts: {} });
+  assert.equal(p.restored.ok, false);
+  assert.ok(p.restored.reason, "a lost policy must say why");
+  assert.equal(p.restored.everStored, true, "something was there; that is the alarming part");
 });
 
 test("a good restore does not cry wolf", () => {

@@ -55,14 +55,13 @@ modules:
   action:
     - key: bywash-decide
       name: Decide a request
-      function: decideRequest
+      function: decide
       actionVerb: GET
       description: >-
         Ask the approval gate whether one request can be auto-advanced or must
-        go to a human, and get the evidence behind that decision: how many
-        reviews of this class were recorded, how many needed a person, the 95%
-        worst-case rate, and the threshold it is compared against. Read-only;
-        records nothing.
+        go to a human, with the evidence behind it: how many reviews of this
+        class were recorded, how many needed a person, the 95% worst case, and
+        the threshold. Read-only; records nothing.
       inputs:
         type:
           title: Request type
@@ -85,13 +84,13 @@ modules:
 
     - key: bywash-record
       name: Record a review outcome
-      function: recordReviewOutcome
+      function: record
       actionVerb: UPDATE
       description: >-
         Record what a reviewer actually did with a request they looked at:
-        whether it genuinely needed a person, or was a rubber stamp. This is
-        the only way the gate learns. It may change the live policy, and the
-        result says whether it did.
+        whether it genuinely needed a person, or was a rubber stamp. This is the
+        only way the gate learns. It may change the live policy, and the result
+        says whether it did.
       inputs:
         type:
           title: Request type
@@ -118,22 +117,22 @@ modules:
 
     - key: bywash-policy
       name: Describe the current policy
-      function: describePolicy
+      function: policy
       actionVerb: GET
       description: >-
-        List the request classes the gate is currently auto-advancing, the
-        total evidence behind the policy, how many times its guards refused a
-        change, and the most recent policy versions with what each one changed.
+        List the request classes the gate is currently auto-advancing, the total
+        evidence behind the policy, how many times its guards refused a change,
+        and the most recent policy versions with what each one changed.
       inputs: {}
 
   function:
     - key: resolver
       handler: index.handler
-    - key: decideRequest
+    - key: decide
       handler: index.decideRequest
-    - key: recordReviewOutcome
+    - key: record
       handler: index.recordReviewOutcome
-    - key: describePolicy
+    - key: policy
       handler: index.describePolicy
 
 resources:
@@ -144,9 +143,14 @@ app:
   runtime:
     name: nodejs22.x
   rovo:
-    summary: >-
-      An approval gate that learns which classes of request still need a human,
-      and shows the evidence for every decision.
+    tag: approval
+    description: Learns which classes of request still need a human, and shows
+      its evidence.
+    keywords:
+      - approvals
+      - review
+      - triage
+  id: ari:cloud:ecosystem::app/c9f9b3d0-c1fa-4171-9ca1-953557fe10e0
 
 permissions:
   scopes:

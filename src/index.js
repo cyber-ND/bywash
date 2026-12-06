@@ -1,5 +1,6 @@
-import Resolver from "@forge/resolver";
+import ResolverModule from "@forge/resolver";
 import { kvs } from "@forge/kvs";
+import { interopDefault } from "./interop.js";
 
 import {
   loadPolicy,
@@ -37,6 +38,8 @@ function normalizeRequest(input = {}) {
 
 // ---------------------------------------------------------------- admin page
 
+// See src/interop.js: webpack and Node disagree about this import.
+const Resolver = interopDefault(ResolverModule);
 const resolver = new Resolver();
 
 resolver.define("getPolicy", async () => {

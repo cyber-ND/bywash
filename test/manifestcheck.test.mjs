@@ -83,6 +83,29 @@ const mutations = [
   ["the agent loses its prompt", (m) => {
     delete m.modules["rovo:agent"][0].prompt;
   }, /has no prompt/],
+
+  // The five below are the limits `forge lint` rejected this manifest for.
+  // Every one of them deploys as valid-looking YAML and is refused by
+  // Atlassian, and not one is written in the manifest reference.
+  ["an action description creeps over 255 characters", (m) => {
+    m.modules.action[0].description = "x".repeat(256);
+  }, /description is 256 characters; the limit is 255/],
+
+  ["app.rovo.description goes over 100 characters", (m) => {
+    m.app.rovo.description = "y".repeat(101);
+  }, /app.rovo.description is 101 characters; the limit is 100/],
+
+  ["app.rovo.tag goes over 8 characters", (m) => {
+    m.app.rovo.tag = "approvals";
+  }, /app.rovo.tag is 9 characters; the limit is 8/],
+
+  ["app.rovo.keywords is emptied", (m) => {
+    m.app.rovo.keywords = [];
+  }, /app.rovo.keywords is missing or empty/],
+
+  ["app.rovo carries a property Forge rejects", (m) => {
+    m.app.rovo.summary = "the shape I guessed first, which forge lint refused";
+  }, /app.rovo has property "summary", which Forge does not accept/],
 ];
 
 for (const [name, breakIt, expected] of mutations) {

@@ -237,3 +237,80 @@ is safe.
 
 A model that can invent the verdict is a model that can invent a clean bill of
 health for a request nobody checked.
+
+## What only a real deployment could find
+
+Ninety-two tests passed. `forge lint` found six errors in the manifest. The app
+then deployed cleanly and died on its first invocation. Each of those three
+stages caught faults the previous one could not.
+
+### `forge lint` rejected four things no documentation mentions
+
+| What it refused | Limit | Where it is documented |
+|---|---|---|
+| an action `description` of 295 characters | 255 | nowhere |
+| `app.rovo.description` of 116 characters | 100 | nowhere |
+| `app.rovo.tag: approvals` | **8 characters** | nowhere |
+| `app.rovo: { summary: ... }` | must be `tag`, `description`, `keywords` | nowhere |
+
+The `app.rovo` shape was guessed from a one-line note on the `rovo:mcp` page
+saying the metadata becomes mandatory in January 2027. The guess was wrong in
+both directions: wrong key, and the right keys carry limits nothing states. The
+schema bundled in `@forge/manifest` does not contain them either — the CLI
+validates against a newer one it fetches — so no amount of local reading would
+have found them. All four are now in `src/manifestcheck.js` with mutation tests,
+including one that reproduces the exact `summary` shape that was refused.
+
+**And I misread the linter once.** It pointed at line 131, `key: decideRequest`,
+and `resolver` — exactly eight characters — had passed. The obvious conclusion
+was that function keys cap at eight, so three were renamed. The error did not
+move: line 131 then read `key: decide`, six characters, and still failed. The
+line numbers are unreliable — one error reported itself at `1:0` — and the real
+culprit was `tag: approvals` elsewhere in the file. The renames fixed nothing.
+
+### The deployed app died at module scope, and no test could have caught it
+
+```
+TypeError: out_namespaceObject is not a constructor
+    at note (webpack://bywash/src/index.js:40:18)
+```
+
+Line 40 was `new Resolver()`. `@forge/resolver` is CommonJS with the class on
+`.default`. This package is `"type": "module"`, and Forge bundles with webpack.
+**Node's interop hands that import the class; webpack's hands back the namespace
+object.** Locally it worked everywhere, in every test, every time.
+
+It failed at module scope, so it took down every resolver and every action at
+once — the admin page rendered its heading and then sat on a spinner forever.
+The browser console was clean, because the app runs in an iframe on another
+origin. `forge logs` had it immediately.
+
+This is the honest shape of the lesson: the bug was a disagreement between two
+bundlers about a package neither of them owns, and **no test on my machine could
+have reproduced it**, because my machine only has one of the two bundlers.
+`src/interop.js` now takes whichever shape it is handed, and `test/interop.test.mjs`
+asserts both work — including a mutation that reproduces the exact `TypeError`.
+
+### A fresh install reported itself as broken
+
+First successful render, and the page showed a red banner: *"The stored policy
+could not be read — nothing stored yet."*
+
+The code that announces a failed restore — written two days earlier precisely so
+that a gate which had silently forgotten everything would say so — was treating
+"there is nothing stored, because this is a new install" as the same event as
+"something was stored and it is unreadable". Every first-time user would have
+been told their install was broken.
+
+They are different events and only one should alarm anyone. Crying wolf on day
+one teaches an admin to ignore the banner on the day it matters. `deserialize`
+now returns `everStored: false` for an empty gate and keeps `ok: false` for a
+real failure, and there are tests for both.
+
+### One thing left ugly on purpose
+
+The admin page shows its title twice: once from Jira's admin chrome and once
+from `layout: native`. Switching to `layout: basic` removed both titles *and*
+overflowed the content past the right edge, which is worse. It is Forge's own
+behaviour for this module, it is what every other admin-page app does, and it is
+not worth a worse layout to fix.
