@@ -314,3 +314,29 @@ from `layout: native`. Switching to `layout: basic` removed both titles *and*
 overflowed the content past the right edge, which is worse. It is Forge's own
 behaviour for this module, it is what every other admin-page app does, and it is
 not worth a worse layout to fix.
+
+## Testing the agent found a defect in my own instruction
+
+The Rovo agent works. Asked about a $200 access request from a known system, it
+called the tool and reported: class `access|<1k|known`, 227 reviews recorded, 9
+of them needed a person, and that "the gate's confidence rests on the audited
+sample of 227 observations recorded for this class." Every figure matches the
+admin table exactly. It did not invent a verdict and it did not call the request
+safe — the two things its prompt forbids.
+
+It also printed the 95% worst case as **`0.07362090507674098`**.
+
+That is not the model misbehaving. It is the model obeying. Rule 2 of its prompt
+says *"Do not round them, re-derive them, or describe them as roughly
+anything"* — written to stop an LLM softening evidence — and then the action
+handed it a raw float. **The instruction was right and the data was wrong.**
+
+The fix is not to relax the rule, which is the one keeping the agent honest. The
+action now returns both forms: `wilsonUpper` for anything that computes, and
+`wilsonUpperPct` as a formatted string for the agent, with the prompt pointing
+at the formatted one. Asked next about a $40,000 contract with a known vendor,
+it answered: 479 reviews, 325 needed a person, 95% worst case **71.9%**,
+threshold **10.0%**, decision human. All four match the table.
+
+The general shape: when you forbid a model from reformatting its inputs, you
+have made the format of those inputs part of the user interface.

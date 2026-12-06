@@ -25,7 +25,10 @@ modules:
         2. You quote the gate's numbers exactly as given: how many reviews of
            that class were recorded, how many needed a person, the 95% worst
            case, and the threshold. Do not round them, re-derive them, or
-           describe them as "roughly" anything.
+           describe them as "roughly" anything. For the worst case and the
+           threshold, quote the already-formatted percentages in
+           wilsonUpperPct and thresholdPct, never the raw decimals beside
+           them.
         3. If the evidence count is below the minimum, say the gate is routing
            to a human because it has not seen enough, not because the request
            looks risky. Those are different statements and only one is true.

@@ -179,3 +179,20 @@ test("KNOWN LIMIT: simultaneous writes lose an observation, and nothing worse", 
   assert.equal(final.restored.ok, true, "but the stored state is still readable");
   assert.equal(final.decide("access|<1k|known"), "human", "and the gate stays on the safe side");
 });
+
+test("the evidence carries a human-readable form of every rate it reports", () => {
+  // The first deployed agent printed "0.07362090507674098" as the 95% worst
+  // case, because it was handed a raw float and told never to round. Both
+  // forms now travel together.
+  const policy = runPrequential(makeStream({ n: 4000, driftAt: 4000 }), {}).policy;
+  const d = explainDecision(policy, { type: "access", amount: 200, vendorKnown: true });
+
+  assert.match(d.evidence.wilsonUpperPct, /^\d+\.\d%$/, "worst case must have a readable form");
+  assert.match(d.evidence.thresholdPct, /^\d+\.\d%$/, "threshold must have a readable form");
+  assert.equal(d.evidence.thresholdPct, "10.0%");
+  assert.equal(
+    d.evidence.wilsonUpperPct,
+    `${(d.evidence.wilsonUpper * 100).toFixed(1)}%`,
+    "the readable form must be the same number, not a different one"
+  );
+});

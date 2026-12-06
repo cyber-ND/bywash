@@ -59,7 +59,20 @@ export function explainDecision(policy, req) {
     bucket,
     decision,
     policyVersion: policy.version,
-    evidence: { n: c.n, needed: c.s, wilsonUpper: upper, threshold, k: policy.opts.k },
+    // Both forms on purpose. The raw floats are for anything that computes;
+    // the formatted strings are for the Rovo agent, which is told never to
+    // round the numbers it is given. Handing it 0.07362090507674098 and also
+    // forbidding it to round means it prints that, which is exactly what the
+    // first deployed agent did. The instruction was right; the data was wrong.
+    evidence: {
+      n: c.n,
+      needed: c.s,
+      wilsonUpper: upper,
+      wilsonUpperPct: pct(upper),
+      threshold,
+      thresholdPct: pct(threshold),
+      k: policy.opts.k,
+    },
     reason,
     // What it costs to be wrong, in the units the admin actually feels.
     stake: {
