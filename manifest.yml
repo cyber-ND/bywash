@@ -1,0 +1,153 @@
+modules:
+  jira:adminPage:
+    - key: bywash-admin
+      resource: admin
+      resolver:
+        function: resolver
+      render: native
+      title: Bywash
+      layout: native
+
+  rovo:agent:
+    - key: bywash-agent
+      name: Bywash Gate
+      description: >-
+        Explains why the approval gate routed a request to a human or let it
+        through, using the gate's own evidence counters.
+      prompt: |
+        You explain the decisions of Bywash, an approval gate that learns which
+        classes of request still need a human.
+
+        Rules you do not break:
+
+        1. You never decide anything. Call bywash-decide and report what it
+           returns. If you did not call the tool, say so instead of guessing.
+        2. You quote the gate's numbers exactly as given: how many reviews of
+           that class were recorded, how many needed a person, the 95% worst
+           case, and the threshold. Do not round them, re-derive them, or
+           describe them as "roughly" anything.
+        3. If the evidence count is below the minimum, say the gate is routing
+           to a human because it has not seen enough, not because the request
+           looks risky. Those are different statements and only one is true.
+        4. A class the gate auto-advances is a class it has stopped seeing,
+           apart from an audited sample. When someone asks whether a decision
+           is still safe, say plainly that the gate's confidence rests on that
+           sample, and give the number of observations behind it.
+        5. You never tell anyone a request is safe. You report what the gate
+           decided and the evidence it used. The person decides.
+      conversationStarters:
+        - Why did the gate route this request to a human?
+        - What is the gate auto-advancing right now?
+        - Record that this review needed a person
+      actions:
+        - bywash-decide
+        - bywash-record
+        - bywash-policy
+
+  rovo:mcp:
+    - key: bywash-mcp
+      name: Bywash Gate
+      tools:
+        - bywash-decide
+        - bywash-record
+        - bywash-policy
+
+  action:
+    - key: bywash-decide
+      name: Decide a request
+      function: decideRequest
+      actionVerb: GET
+      description: >-
+        Ask the approval gate whether one request can be auto-advanced or must
+        go to a human, and get the evidence behind that decision: how many
+        reviews of this class were recorded, how many needed a person, the 95%
+        worst-case rate, and the threshold it is compared against. Read-only;
+        records nothing.
+      inputs:
+        type:
+          title: Request type
+          type: string
+          required: true
+          description: >-
+            One of procurement, contract, access, expense, budget.
+        amount:
+          title: Amount
+          type: number
+          required: true
+          description: The value of the request, in dollars. Use 0 if it has none.
+        vendorKnown:
+          title: Known counterparty
+          type: boolean
+          required: true
+          description: >-
+            True if the vendor, system or counterparty has been dealt with
+            before; false if this is the first time.
+
+    - key: bywash-record
+      name: Record a review outcome
+      function: recordReviewOutcome
+      actionVerb: UPDATE
+      description: >-
+        Record what a reviewer actually did with a request they looked at:
+        whether it genuinely needed a person, or was a rubber stamp. This is
+        the only way the gate learns. It may change the live policy, and the
+        result says whether it did.
+      inputs:
+        type:
+          title: Request type
+          type: string
+          required: true
+          description: One of procurement, contract, access, expense, budget.
+        amount:
+          title: Amount
+          type: number
+          required: true
+          description: The value of the request, in dollars. Use 0 if it has none.
+        vendorKnown:
+          title: Known counterparty
+          type: boolean
+          required: true
+          description: True if the counterparty has been dealt with before.
+        neededHuman:
+          title: Needed a person
+          type: boolean
+          required: true
+          description: >-
+            True if the reviewer changed, questioned or rejected the request.
+            False if they approved it unchanged.
+
+    - key: bywash-policy
+      name: Describe the current policy
+      function: describePolicy
+      actionVerb: GET
+      description: >-
+        List the request classes the gate is currently auto-advancing, the
+        total evidence behind the policy, how many times its guards refused a
+        change, and the most recent policy versions with what each one changed.
+      inputs: {}
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: decideRequest
+      handler: index.decideRequest
+    - key: recordReviewOutcome
+      handler: index.recordReviewOutcome
+    - key: describePolicy
+      handler: index.describePolicy
+
+resources:
+  - key: admin
+    path: src/frontend/admin.jsx
+
+app:
+  runtime:
+    name: nodejs22.x
+  rovo:
+    summary: >-
+      An approval gate that learns which classes of request still need a human,
+      and shows the evidence for every decision.
+
+permissions:
+  scopes:
+    - storage:app

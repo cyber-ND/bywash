@@ -130,3 +130,110 @@ standard deviation of the best, rather than chasing the maximum of a small sampl
 | time to notice the drift | 800 requests | **550** |
 | loosening oscillations (6 streams) | 3 | **0** |
 | guards observed firing | 1 of 3 | **3 of 3** |
+
+## Wrapping it as a Forge app
+
+### I broke the machine's Node installing a Node
+
+The Forge CLI wants `^22.23.4 || ^24.22.1 || >=26.12.1`; this Mac had 26.7.0.
+I ran `brew install node@24`, which was keg-only and therefore "safe". It
+upgraded `simdjson` as a dependency, and the existing `node` binary was linked
+against the old one. Every `node` command on the machine died with a dyld error
+until I ran `brew reinstall node`.
+
+That repair pulled node 26.14.0 — which is above 26.12.1, so the blocker I had
+installed node@24 to work around no longer existed. The install was unnecessary
+and the breakage it caused is what fixed the problem.
+
+The lesson is not "don't use brew". It is that **keg-only describes the formula,
+not its dependencies**. A package that promises not to touch your PATH can still
+upgrade a shared library out from under something already installed.
+
+### Four defects the Forge wrapper's own tests found
+
+**1. `JSON.stringify(new Map())` is `{}`, and nothing complains.**
+
+The policy holds its counts and its table in Maps. On Forge it lives in the
+key-value store, so it round-trips through JSON between every invocation. Had I
+serialized it naively, every request would have been met by a gate that had
+learned nothing — and a gate that has learned nothing behaves exactly like a new
+install. No crash, no log, no failing smoke test. Just a system that silently
+never improves while the admin page shows a perfectly reasonable empty table.
+
+`src/state.js` exists for that one failure, and `test/state.test.mjs` includes
+the mutation that proves the test would catch it.
+
+**2. The mutation test found a crash the real test had missed.**
+
+Writing a mutation that fed `deserialize` a Map-shaped `{}`, the function threw
+`TypeError: (raw.counts ?? []).map is not a function`. My "an unreadable stored
+value yields a fresh gate" test had passed because it only tried `undefined`,
+`null`, `{}` and a wrong version — never a *wrong-typed field*. On Forge that
+would have taken down every resolver invocation for an installation whose stored
+state came from an older or buggier build.
+
+The fix was not just to catch it. Falling back silently to a fresh gate is the
+same silent-forgetting failure as #1 wearing a different hat. So a failed
+restore now carries a reason, `policyReport` passes it through, and the admin
+page shows a red banner saying the table below was learned from nothing. **A
+system that forgot everything has to say so.**
+
+**3. Two resolvers were defined and never called.**
+
+`test/frontend.test.mjs` checks that every `invoke()` in the page has a
+`resolver.define()` and that every `define()` is reached from the page. The
+second direction caught `resetPolicy` and `meta`: backend code I had written,
+wired to nothing. Reset is the control an admin most needs — the one you reach
+for when something changed that the gate cannot have seen — and I had shipped it
+as dead code. `meta` is now the single source of the request types, so the UI
+cannot drift from the engine.
+
+**4. `LineChart` truncates decimals to integers.**
+
+A known Forge bug. The headline number of this project is minutes per 100
+requests, which is a decimal. Plotted directly, +45.40 would have rendered as
+45 and −1.80 as −1, and the drift window would have looked like a rounding
+artefact. Every plotted series is now an integer by construction — misses per
+window, auto-advance share as whole percent — and the chart says so underneath.
+The unrounded numbers are in the table above it.
+
+### What `forge lint` could not tell me, so I checked it myself
+
+`forge lint` needs `forge register`, which needs an Atlassian account. So the
+manifest — the part of this app that is pure configuration, and therefore the
+part nothing tests — could not be validated at all.
+
+`src/manifestcheck.js` does the checks I can do without them: every module names
+a function that exists, every function is referenced by something, every action
+the agent and the MCP server list is defined, every action input has a type Rovo
+accepts, `storage:app` is present, and resource paths exist on disk.
+`test/manifestcheck.test.mjs` breaks the real manifest sixteen ways and asserts
+each one is caught, plus a test that each mutation actually changed the manifest
+— because a mutation test that mutates nothing passes forever.
+
+It cannot tell me Atlassian will accept the manifest. It says so in its own
+output.
+
+### A limit I am documenting instead of hiding
+
+Two invocations recording outcomes at the same moment both read, both modify,
+and the later write wins. Forge's KVS has no compare-and-swap in the basic API.
+
+I could have written something that looks like a fix. Instead there is a test
+asserting what actually happens: one observation is lost, the stored state stays
+readable, and the gate stays on the safe side. For a system that already learns
+from a 20% sample, a dropped observation is statistically a slightly smaller
+sample — not a corruption. Forge KVS transactions are the real fix, and I have
+not used them because I cannot test them from here.
+
+### Why the learning loop uses no LLM
+
+Forge's LLM free allowance is zero credits. That is not the reason the loop is
+deterministic, but it is the reason the decision was easy: the arithmetic that
+decides anything is plain code over free KVS, and the Rovo agent is handed the
+numbers and asked only to put them in a sentence. Its prompt forbids it from
+deciding anything, from rounding the evidence, and from telling anyone a request
+is safe.
+
+A model that can invent the verdict is a model that can invent a clean bill of
+health for a request nobody checked.
