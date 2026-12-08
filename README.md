@@ -60,7 +60,7 @@ behind a claim that the guards make the number better. They make it worse.
 Run them yourself:
 
 ```bash
-npm test        # 131 tests
+npm test        # 132 tests
 npm run report  # the table below
 npm run sweep   # the audit-rate sweep, 24 streams
 npm run ablate  # do the guards earn their place? 24 streams
